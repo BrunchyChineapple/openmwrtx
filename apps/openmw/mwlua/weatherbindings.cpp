@@ -511,7 +511,9 @@ namespace MWLua
         api["getCurrentSunVisibility"] = overloadWeatherGetter(&MWBase::World::getSunVisibility);
         api["getCurrentSunPercentage"] = overloadWeatherGetter(&MWBase::World::getSunPercentage);
         api["getCurrentWindSpeed"] = overloadWeatherGetter(&MWBase::World::getWindSpeed);
-        api["getCurrentStormDirection"] = overloadWeatherGetter(&MWBase::World::getStormDirection);
+        api["getCurrentStormDirection"] = overloadForActiveCell([]() -> std::optional<glm::vec3> {
+            return Misc::Convert::toGlm(MWBase::Environment::get().getWorld()->getStormDirection());
+        });
         api["getCurrentMoons"] = overloadForActiveCell([lua]() {
             sol::table result(lua, sol::create);
             for (const MWWorld::Moon& moon : MWBase::Environment::get().getWorld()->getCurrentMoons())
