@@ -120,6 +120,13 @@ namespace MWWorld
                 MWBase::Environment::get().getLuaManager()->exteriorCreated(*cellStore);
             return cellStore;
         }
+
+        ESM::RefId getWorldSpace(const ESM4::Cell& cell)
+        {
+            if (cell.mCellFlags & ESM4::CELL_Interior)
+                return cell.mId;
+            return cell.mParent;
+        }
     }
 }
 
@@ -139,6 +146,16 @@ MWWorld::CellStore& MWWorld::WorldModel::insertCellStore(const ESM::Cell& cell)
     else
         mExteriors.emplace(
             ESM::ExteriorCellLocation(cell.getGridX(), cell.getGridY(), ESM::Cell::sDefaultWorldspaceId), &cellStore);
+    return cellStore;
+}
+
+MWWorld::CellStore& MWWorld::WorldModel::insertCellStore(const ESM4::Cell& cell)
+{
+    CellStore& cellStore = emplaceCellStore(cell.mId, cell, mStore, mReaders, mCells);
+    if (cellStore.isExterior())
+        mExteriors.emplace(cellStore.getCell()->getExteriorCellLocation(), &cellStore);
+    else
+        mInteriors.emplace(cellStore.getCell()->getNameId(), &cellStore);
     return cellStore;
 }
 
@@ -389,78 +406,12 @@ MWWorld::Ptr MWWorld::WorldModel::getPtrByRefId(const ESM::RefId& name)
     }
 
     // Now try the other cells
-    const MWWorld::Store<ESM::Cell>& cells = mStore.get<ESM::Cell>();
-
-    // Which of those cells can possibly declare this id, asked once rather than once per cell.
-    //
-    // The loops below are otherwise untouched, deliberately. The index is used only to skip -- never to
-    // choose, reorder or shortcut -- so the order these cells are visited in is unchanged, including the
-    // reverse iteration over mExteriors above that exists to resolve the vanilla game's ambiguous
-    // chargen_plank in favour of the right one. A filter cannot get that wrong; a replacement lookup could.
-    //
-    // Skipping is what makes this worth doing at all: insertCellStore constructs a CellStore, and
-    // getPtrAndCache then has it parse the cell's whole reference list off disk. Both are avoided for a cell
-    // that provably has nothing to offer. Until the index finishes building, cannotContain answers false
-    // throughout and this behaves exactly as it did before.
-    const CellRefIndex::Query declaring = mCellRefIndex.query(name);
-
-    // Reports what this search actually cost, on every exit path.
-    //
-    // Worth having because the absence of a freeze is not evidence that the index is working -- the search
-    // that used to freeze happens once per AI package and might simply not have fired. "Read 0 cells, skipped
-    // 3214" is evidence. Silent unless the fallback ran at all, and only for the first few, since once it is
-    // working there is nothing to watch.
-    struct Report
+    for (const ESM::Cell* cell : mStore.getRefCells(name))
     {
-        const ESM::RefId& mName;
-        std::size_t mIndexed;
-        std::size_t mTotal;
-        bool mComplete;
-        unsigned int mRead = 0;
-        unsigned int mSkipped = 0;
-
-        ~Report()
-        {
-            if (mRead + mSkipped == 0)
-                return;
-            static unsigned int sReported = 0;
-            if (++sReported > 20)
-                return;
-            Log(Debug::Info) << "Searched for " << mName << " outside the loaded cells: read " << mRead
-                             << " cells, skipped " << mSkipped << "; index covers " << mIndexed << " of "
-                             << mTotal << " cells" << (mComplete ? " (complete)" : " so far");
-        }
-    } report{ name, mCellRefIndex.indexedCells(), mCellRefIndex.totalCells(), mCellRefIndex.complete() };
-
-    for (auto iter = cells.extBegin(); iter != cells.extEnd(); ++iter)
-    {
-        if (mCells.contains(iter->mId))
+        if (mCells.contains(cell->mId))
             continue;
-        if (declaring.cannotContain(iter->mId))
-        {
-            ++report.mSkipped;
-            continue;
-        }
 
-        ++report.mRead;
-        Ptr ptr = getPtrAndCache(name, insertCellStore(*iter));
-
-        if (!ptr.isEmpty())
-            return ptr;
-    }
-
-    for (auto iter = cells.intBegin(); iter != cells.intEnd(); ++iter)
-    {
-        if (mCells.contains(iter->mId))
-            continue;
-        if (declaring.cannotContain(iter->mId))
-        {
-            ++report.mSkipped;
-            continue;
-        }
-
-        ++report.mRead;
-        Ptr ptr = getPtrAndCache(name, insertCellStore(*iter));
+        Ptr ptr = getPtrAndCache(name, insertCellStore(*cell));
 
         if (!ptr.isEmpty())
             return ptr;
@@ -484,17 +435,18 @@ void MWWorld::WorldModel::getExteriorPtrs(const ESM::RefId& name, std::vector<MW
     }
 }
 
-std::vector<MWWorld::Ptr> MWWorld::WorldModel::getAll(const ESM::RefId& id)
+std::vector<MWWorld::Ptr> MWWorld::WorldModel::getAll(ESM::RefId id, ESM::RefId worldSpace, bool searchUnloaded)
 {
     std::vector<Ptr> result;
-    for (auto& [cellId, cellStore] : mCells)
-    {
+    const auto addFromStore = [&](MWWorld::CellStore& cellStore) {
+        if (!worldSpace.empty() && cellStore.getCell()->getWorldSpace() != worldSpace)
+            return;
         if (cellStore.getState() == CellStore::State_Unloaded)
             cellStore.preload();
         if (cellStore.getState() == CellStore::State_Preloaded)
         {
             if (!cellStore.hasId(id))
-                continue;
+                return;
             cellStore.load();
         }
         cellStore.forEach([&](const Ptr& ptr) {
@@ -502,6 +454,46 @@ std::vector<MWWorld::Ptr> MWWorld::WorldModel::getAll(const ESM::RefId& id)
                 result.push_back(ptr);
             return true;
         });
+    };
+    for (auto& [cellId, cellStore] : mCells)
+        addFromStore(cellStore);
+
+    if (!searchUnloaded)
+        return result;
+
+    const MWWorld::Store<ESM::Cell>& cells = mStore.get<ESM::Cell>();
+    if (worldSpace.empty() || worldSpace == ESM::Cell::sDefaultWorldspaceId)
+    {
+        for (auto iter = cells.extBegin(); iter != cells.extEnd(); ++iter)
+        {
+            if (mCells.contains(iter->mId))
+                continue;
+            addFromStore(insertCellStore(*iter));
+        }
+    }
+    if (worldSpace.empty())
+    {
+        for (auto iter = cells.intBegin(); iter != cells.intEnd(); ++iter)
+        {
+            if (mCells.contains(iter->mId))
+                continue;
+            addFromStore(insertCellStore(*iter));
+        }
+    }
+    else if (worldSpace.is<ESM::StringRefId>() && !mCells.contains(worldSpace))
+    {
+        if (const ESM::Cell* cell = cells.search(worldSpace); cell != nullptr)
+            addFromStore(insertCellStore(*cell));
+    }
+    if (worldSpace.empty() || worldSpace.is<ESM::FormId>())
+    {
+        for (const ESM4::Cell& cell : mStore.get<ESM4::Cell>())
+        {
+            if (mCells.contains(cell.mId))
+                continue;
+            if (worldSpace.empty() || getWorldSpace(cell) == worldSpace)
+                addFromStore(insertCellStore(cell));
+        }
     }
     return result;
 }

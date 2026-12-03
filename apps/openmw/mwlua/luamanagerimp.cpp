@@ -1,6 +1,7 @@
 #include "luamanagerimp.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <chrono>
 #include <filesystem>
 #include <map>
@@ -8,9 +9,9 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+#include <functional>
 
 #include <MyGUI_InputManager.h>
-#include <osg/Stats>
 
 #include <sol/object.hpp>
 #include <sol/table.hpp>
@@ -19,15 +20,20 @@
 #include <components/debug/debuglog.hpp>
 
 #include <components/esm/luascripts.hpp>
+#include <components/esm3/effectlist.hpp>
 #include <components/esm3/esmreader.hpp>
 #include <components/esm3/esmwriter.hpp>
 
+#include <components/misc/framestats.hpp>
 #include <components/settings/values.hpp>
 
 #include <components/l10n/manager.hpp>
 
+#include <components/lua/util.hpp>
 #include <components/lua_ui/registerscriptsettings.hpp>
 #include <components/lua_ui/util.hpp>
+
+#include <components/misc/convert.hpp>
 
 #include "../mwbase/windowmanager.hpp"
 #include "../mwbase/world.hpp"
@@ -69,6 +75,34 @@ namespace MWLua
             if (scripts == nullptr)
                 Log(Debug::Warning) << "Found local Lua script that outlived its object";
             return scripts;
+        }
+
+        // std::less rather than <: comparing pointers into unrelated objects with < is
+        // unspecified, and lower_bound needs an order it can rely on.
+        auto findActive(std::vector<LuaUtil::ScriptsContainerWeakPtr>& scripts, const LuaUtil::ScriptsContainer* target)
+        {
+            return std::lower_bound(scripts.begin(), scripts.end(), target,
+                [](const LuaUtil::ScriptsContainerWeakPtr& e, const LuaUtil::ScriptsContainer* t) {
+                    return std::less<const LuaUtil::ScriptsContainer*>{}(*e, t);
+                });
+        }
+
+        void insertActive(std::vector<LuaUtil::ScriptsContainerWeakPtr>& scripts, LuaUtil::ScriptsContainerWeakPtr ptr)
+        {
+            const auto it = findActive(scripts, *ptr);
+            if (it == scripts.end() || *(*it) != *ptr)
+                scripts.insert(it, std::move(ptr));
+        }
+
+        // By index, not iterator: the bodies run script handlers, and a handler reaching
+        // insertActive would reallocate underneath one.
+        template <class F>
+        void forEachActive(std::vector<LuaUtil::ScriptsContainerWeakPtr>& scripts, F&& f)
+        {
+            [[maybe_unused]] const std::size_t before = scripts.size();
+            for (std::size_t i = 0; i < scripts.size(); ++i)
+                f(asLocal(scripts[i]));
+            assert(scripts.size() == before && "active local scripts changed while iterating");
         }
     }
 
@@ -319,38 +353,36 @@ namespace MWLua
         });
 
         mGlobalScripts.statsNextFrame();
-        for (const LuaUtil::ScriptsContainerWeakPtr& ptr : mActiveLocalScripts)
-            asLocal(ptr)->statsNextFrame();
+        forEachActive(mActiveLocalScripts, [](LocalScripts* scripts) { scripts->statsNextFrame(); });
         breakdown.mBookkeeping = lap();
         breakdown.mActiveLocalScripts = static_cast<unsigned int>(mActiveLocalScripts.size());
 
         mLuaEvents.finalizeEventBatch();
 
         MWWorld::DateTimeManager& timeManager = *MWBase::Environment::get().getWorld()->getTimeManager();
-        if (!timeManager.isPaused())
-        {
-            mMenuScripts.processTimers(timeManager.getSimulationTime(), timeManager.getGameTime());
-            mGlobalScripts.processTimers(timeManager.getSimulationTime(), timeManager.getGameTime());
-            for (const LuaUtil::ScriptsContainerWeakPtr& ptr : mActiveLocalScripts)
+        const double realTime = LuaUtil::getRealTime();
+
+        const bool timersPaused = timeManager.isPaused();
+        const double simulationTime = timeManager.getSimulationTime();
+        const double gameTime = timeManager.getGameTime();
+
+        // Always process real-time timers (runs even when paused), but only process game/simulation timers when not
+        // paused
+        mMenuScripts.processTimers(simulationTime, gameTime, realTime, timersPaused);
+        mGlobalScripts.processTimers(simulationTime, gameTime, realTime, timersPaused);
+        forEachActive(mActiveLocalScripts, [&](LocalScripts* scripts) {
+            if (scripts->isLoaded() || !loadBudgetActive)
             {
-                LocalScripts* scripts = asLocal(ptr);
-                // processTimers calls ensureLoaded unconditionally, so for an unloaded container this is
-                // where the whole module graph gets built -- which is why the measured stall landed in the
-                // timers span rather than in the queue drain above. An unloaded container has no live timer
-                // queues to poll, so deferring it costs nothing this frame beyond the deferral itself.
-                if (!scripts->isLoaded())
-                {
-                    if (loadBudgetActive && loadBudgetMs <= 0.0)
-                        continue;
-                    const auto started = std::chrono::steady_clock::now();
-                    scripts->processTimers(timeManager.getSimulationTime(), timeManager.getGameTime());
-                    if (loadBudgetActive)
-                        chargeLoad(started);
-                    continue;
-                }
-                scripts->processTimers(timeManager.getSimulationTime(), timeManager.getGameTime());
+                scripts->processTimers(simulationTime, gameTime, realTime, timersPaused);
+                return;
             }
-        }
+            if (loadBudgetMs <= 0.0)
+                return;
+
+            const auto started = std::chrono::steady_clock::now();
+            scripts->processTimers(simulationTime, gameTime, realTime, timersPaused);
+            chargeLoad(started);
+        });
         breakdown.mTimers = lap();
 
         // Run event handlers for events that were sent before `finalizeEventBatch`.
@@ -391,9 +423,7 @@ namespace MWLua
             bool isPaused = timeManager.isPaused();
 
             float frameDuration = MWBase::Environment::get().getFrameDuration();
-            for (const LuaUtil::ScriptsContainerWeakPtr& ptr : mActiveLocalScripts)
-            {
-                LocalScripts* scripts = asLocal(ptr);
+            forEachActive(mActiveLocalScripts, [&](LocalScripts* scripts) {
                 // Same reasoning as the timer loop: callEngineHandlers begins with ensureLoaded, so an
                 // unloaded container is instantiated here. Deferring one means its onUpdate starts a frame
                 // or two later than it otherwise would, which is already true of every container that came
@@ -401,15 +431,15 @@ namespace MWLua
                 if (!scripts->isLoaded())
                 {
                     if (loadBudgetActive && loadBudgetMs <= 0.0)
-                        continue;
+                        return;
                     const auto started = std::chrono::steady_clock::now();
                     scripts->update(isPaused ? 0 : frameDuration);
                     if (loadBudgetActive)
                         chargeLoad(started);
-                    continue;
+                    return;
                 }
                 scripts->update(isPaused ? 0 : frameDuration);
-            }
+            });
             breakdown.mLocalScriptUpdates = lap();
             mGlobalScripts.update(isPaused ? 0 : frameDuration);
             breakdown.mGlobalScriptUpdates = lap();
@@ -622,7 +652,7 @@ namespace MWLua
         if (mDelayedUiModeChangedArg)
         {
             if (playerScripts)
-                playerScripts->uiModeChanged(*mDelayedUiModeChangedArg, true);
+                playerScripts->uiModeChanged(*mDelayedUiModeChangedArg);
             mDelayedUiModeChangedArg = std::nullopt;
         }
     }
@@ -755,8 +785,12 @@ namespace MWLua
 
     void LuaManager::clear()
     {
+        mActionQueue.clear();
+        mTeleportPlayerAction.reset();
         LuaUi::clearGameInterface();
-        mUiResourceManager.clear();
+        for (const std::string& name : mUiResourceManager.gameCursorNames())
+            MWBase::Environment::get().getWindowManager()->removeLuaCursor(name);
+        mUiResourceManager.clearGameResources();
         MWBase::Environment::get().getWorld()->getPostProcessor()->disableDynamicShaders();
         mActiveLocalScripts.clear();
         mLuaEvents.clear();
@@ -781,6 +815,7 @@ namespace MWLua
         mInputActions.clear();
         mInputTriggers.clear();
         mQueuedAutoStartedScripts.clear();
+        clearObjectCaches(mLua.unsafeState());
         for (int i = 0; i < 5; ++i)
             lua_gc(mLua.unsafeState(), LUA_GCCOLLECT, 0);
     }
@@ -800,7 +835,7 @@ namespace MWLua
             localScripts = createLocalScripts(ptr);
             mQueuedAutoStartedScripts.push_back(localScripts->getWeakPointer());
         }
-        mActiveLocalScripts.insert(localScripts->getWeakPointer());
+        insertActive(mActiveLocalScripts, localScripts->getWeakPointer());
         mEngineEvents.addToQueue(EngineEvents::OnActive{ getId(ptr) });
     }
 
@@ -847,7 +882,7 @@ namespace MWLua
         }
         PlayerScripts* playerScripts = dynamic_cast<PlayerScripts*>(mPlayer.getRefData().getLuaScripts());
         if (playerScripts)
-            playerScripts->uiModeChanged(argId, false);
+            playerScripts->uiModeChanged(argId);
     }
 
     void LuaManager::viewportResized(int width, int height)
@@ -892,15 +927,17 @@ namespace MWLua
     }
 
     void LuaManager::applyMagicEffects(ESM::RefId id, const MWWorld::Ptr& caster, ESM::RefNum item,
-        const MWWorld::Ptr& target, const std::vector<int>& effects, bool ignoreReflect, bool ignoreSpellAbsorption,
-        bool stackable, bool isReflect)
+        const MWWorld::Ptr& target, const std::vector<ESM::IndexedENAMstruct>& effects, bool ignoreReflect,
+        bool ignoreSpellAbsorption, bool stackable, bool isReflect)
     {
-        if (!target.isEmpty())
+        if (!target.isEmpty() && !effects.empty())
         {
             mLua.protectedCall([&](LuaUtil::LuaView& view) {
+                // Preserve calculated magnitudes and durations, e.g. when consuming an ingredient.
                 sol::table luaEffects = view.newTable();
-                for (int i = 1; i <= static_cast<int>(effects.size()); i++)
-                    luaEffects[i] = effects[i - 1];
+                for (const ESM::IndexedENAMstruct& enam : effects)
+                    luaEffects.add(view.sol().create_table_with("index", enam.mIndex, "magnitudeMin",
+                        enam.mData.mMagnMin, "magnitudeMax", enam.mData.mMagnMax, "duration", enam.mData.mDuration));
                 sol::table data = view.newTable();
                 if (!caster.isEmpty())
                     data["caster"] = LObject(caster);
@@ -918,6 +955,30 @@ namespace MWLua
         }
     }
 
+    void LuaManager::magicProjectileHit(ESM::RefId spellId, const MWWorld::Ptr& caster, ESM::RefNum item,
+        const MWWorld::Ptr& victim, const osg::Vec3f& position, const osg::Vec3f& normal)
+    {
+        mLua.protectedCall([&](LuaUtil::LuaView& view) {
+            sol::table projectile = view.newTable();
+            sol::table hitResult = view.newTable();
+            sol::table spellcast = view.newTable();
+            hitResult["hit"] = true;
+            hitResult["hitPos"] = Misc::Convert::toGlm(position);
+            hitResult["hitNormal"] = Misc::Convert::toGlm(normal);
+            if (!victim.isEmpty())
+                hitResult["hitObject"] = GObject(victim);
+            spellcast["id"] = spellId.serializeText();
+            if (!caster.isEmpty())
+                spellcast["caster"] = GObject(caster);
+            if (item.isSet())
+                spellcast["item"] = GObject(item);
+            projectile["type"] = "Magic";
+            projectile["userData"] = spellcast;
+
+            mGlobalScripts.onProjectileHit(projectile, hitResult);
+        });
+    }
+
     void LuaManager::useItem(const MWWorld::Ptr& object, const MWWorld::Ptr& actor, bool force)
     {
         MWBase::Environment::get().getWorldModel()->registerPtr(object);
@@ -928,16 +989,16 @@ namespace MWLua
         const MWWorld::Ptr& object, const MWWorld::Ptr& actor, const osg::Vec3f& position, const osg::Quat& rotation)
     {
         MWBase::Environment::get().getWorldModel()->registerPtr(object);
-        mEngineEvents.addToQueue(
-            EngineEvents::OnDropped{ getId(object), getId(actor), position, LuaUtil::asTransform(rotation) });
+        mEngineEvents.addToQueue(EngineEvents::OnDropped{ getId(object), getId(actor), Misc::Convert::toGlm(position),
+            LuaUtil::asTransform(Misc::Convert::toGlm(rotation)) });
     }
 
     void LuaManager::objectPlaced(
         const MWWorld::Ptr& object, const MWWorld::Ptr& actor, const osg::Vec3f& position, const osg::Quat& rotation)
     {
         MWBase::Environment::get().getWorldModel()->registerPtr(object);
-        mEngineEvents.addToQueue(
-            EngineEvents::OnPlaced{ getId(object), getId(actor), position, LuaUtil::asTransform(rotation) });
+        mEngineEvents.addToQueue(EngineEvents::OnPlaced{ getId(object), getId(actor), Misc::Convert::toGlm(position),
+            LuaUtil::asTransform(Misc::Convert::toGlm(rotation)) });
     }
 
     void LuaManager::animationTextKey(const MWWorld::Ptr& actor, const std::string& key)
@@ -1030,7 +1091,7 @@ namespace MWLua
             data["strength"] = attackStrength;
             data["windUp"] = attackWindUp;
             data["damage"] = damageTable;
-            data["hitPos"] = hitPos;
+            data["hitPos"] = Misc::Convert::toGlm(hitPos);
             data["successful"] = successful;
             switch (sourceType)
             {
@@ -1069,7 +1130,7 @@ namespace MWLua
             }
         }
         if (localScripts)
-            mActiveLocalScripts.insert(localScripts->getWeakPointer());
+            insertActive(mActiveLocalScripts, localScripts->getWeakPointer());
     }
 
     void LuaManager::objectRemovedFromScene(const MWWorld::Ptr& ptr)
@@ -1078,9 +1139,8 @@ namespace MWLua
         LocalScripts* localScripts = ptr.getRefData().getLuaScripts();
         if (localScripts)
         {
-            // TODO replace with mActiveLocalScripts.erase(localScripts) when we switch to C++23
-            auto it = mActiveLocalScripts.find(localScripts);
-            if (it != mActiveLocalScripts.end())
+            const auto it = findActive(mActiveLocalScripts, localScripts);
+            if (it != mActiveLocalScripts.end() && *(*it) == localScripts)
                 mActiveLocalScripts.erase(it);
             if (!MWBase::Environment::get().getWorldModel()->getPtr(getId(ptr)).isEmpty())
                 mEngineEvents.addToQueue(EngineEvents::OnInactive{ getId(ptr) });
@@ -1115,7 +1175,7 @@ namespace MWLua
             if (ptr.isInCell() && MWBase::Environment::get().getWorldScene()->isCellActive(*ptr.getCell()))
             {
                 localScripts->setActive(true, false);
-                mActiveLocalScripts.insert(localScripts->getWeakPointer());
+                insertActive(mActiveLocalScripts, localScripts->getWeakPointer());
             }
         }
         localScripts->addCustomScript(scriptId, initData);
@@ -1231,6 +1291,8 @@ namespace MWLua
         LuaUi::clearSettings();
         MWBase::Environment::get().getWindowManager()->setConsoleMode("");
         MWBase::Environment::get().getL10nManager()->dropCache();
+        for (const std::string& name : mUiResourceManager.cursorNames())
+            MWBase::Environment::get().getWindowManager()->removeLuaCursor(name);
         mUiResourceManager.clear();
         mLua.dropScriptCache();
         mInputActions.clear(true);
@@ -1372,7 +1434,7 @@ namespace MWLua
         mTeleportPlayerAction = DelayedAction(&mLua, std::move(action), "TeleportPlayer");
     }
 
-    void LuaManager::reportStats(unsigned int frameNumber, osg::Stats& stats) const
+    void LuaManager::reportStats(unsigned int frameNumber, Misc::FrameStats& stats) const
     {
         stats.setAttribute(frameNumber, "Lua UsedMemory", static_cast<double>(mLua.getTotalMemoryUsage()));
     }

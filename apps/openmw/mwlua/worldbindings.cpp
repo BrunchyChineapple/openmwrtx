@@ -19,6 +19,7 @@
 #include <components/esm3/loadstat.hpp>
 #include <components/esm3/loadweap.hpp>
 #include <components/lua/luastate.hpp>
+#include <components/misc/convert.hpp>
 #include <components/misc/finitevalues.hpp>
 
 #include "../mwbase/environment.hpp"
@@ -168,6 +169,17 @@ namespace MWLua
         api["activeActors"] = GObjectList{ objectLists->getActorsInScene() };
         api["players"] = GObjectList{ objectLists->getPlayers() };
 
+        api["getObjectsInRange"] = [](const glm::vec3& position, Misc::FiniteFloat range) -> GObjectList {
+            std::vector<MWWorld::Ptr> objects;
+            MWBase::Environment::get().getMechanicsManager()->getObjectsInRange(
+                Misc::Convert::toOsg(position), range, objects);
+            GObjectList objList;
+            objList.mIds = std::make_shared<std::vector<ObjectId>>();
+            objList.mIds->reserve(objects.size());
+            for (const auto& object : objects)
+                objList.mIds->push_back(getId(object));
+            return objList;
+        };
         api["createObject"] = [lua = context.mLua](std::string_view recordId, sol::optional<int> count) -> GObject {
             checkGameInitialized(lua);
             MWWorld::ManualRef mref(*MWBase::Environment::get().getESMStore(), ESM::RefId::deserializeText(recordId));
@@ -182,6 +194,27 @@ namespace MWLua
             if (!refId.is<ESM::FormId>())
                 throw std::runtime_error("FormId expected, got " + std::string(formIdStr) + "; use core.getFormId");
             return GObject(*refId.getIf<ESM::FormId>());
+        };
+        api["getObjectsByRecordId"]
+            = [](sol::this_state thisState, std::string_view serializedId, std::optional<std::string_view> worldSpace,
+                  std::optional<bool> loadedOnly) -> sol::table {
+            ESM::RefId id = ESM::RefId::deserializeText(serializedId);
+            sol::table objects(thisState, sol::create);
+            if (id.empty())
+                return objects;
+            ESM::RefId worldSpaceId;
+            if (worldSpace)
+            {
+                worldSpaceId = ESM::RefId::deserializeText(*worldSpace);
+                if (worldSpaceId.empty())
+                    return objects;
+            }
+            const bool searchUnloaded = !loadedOnly.value_or(false);
+            std::vector<MWWorld::Ptr> ptrs
+                = MWBase::Environment::get().getWorldModel()->getAll(id, worldSpaceId, searchUnloaded);
+            for (const MWWorld::Ptr& ptr : ptrs)
+                objects.add(GObject(ptr));
+            return objects;
         };
 
         // Creates a new record in the world database.

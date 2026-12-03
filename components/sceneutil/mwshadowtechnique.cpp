@@ -486,10 +486,10 @@ MWShadowTechnique::LightData::LightData(MWShadowTechnique::ViewDependentData* vd
 {
 }
 
-void MWShadowTechnique::LightData::setLightData(osg::RefMatrix* lm, const Light* l, const osg::Matrixd& modelViewMatrix)
+void MWShadowTechnique::LightData::setLightData(osg::RefMatrix* lm, std::shared_ptr<const Light> l, const osg::Matrixd& modelViewMatrix)
 {
     lightMatrix = lm;
-    light = l;
+    light = std::move(l);
 
     lightPos = light->getPosition();
     directionalLight = (light->getPosition().w()== 0.0);
@@ -628,6 +628,21 @@ void MWShadowTechnique::ShadowData::releaseGLObjects(osg::State* state) const
     OSG_INFO<<"MWShadowTechnique::ShadowData::releaseGLObjects"<<std::endl;
     _texture->releaseGLObjects(state);
     _camera->releaseGLObjects(state);
+}
+
+void MWShadowTechnique::ShadowData::updateTextureSize()
+{
+    const ShadowSettings* settings = _viewDependentData->getViewDependentShadowMap()->getShadowedScene()->getShadowSettings();
+
+    const osg::Vec2s textureSize = settings->getDebugDraw() ? osg::Vec2s(512, 512) : settings->getTextureSize();
+    if (_texture->getTextureWidth() == textureSize.x() || _texture->getTextureHeight() == textureSize.y())
+        return;
+
+    _texture->setTextureSize(textureSize.x(), textureSize.y());
+    _texture->dirtyTextureObject();
+    _camera->dirtyAttachmentMap();
+
+    _camera->setViewport(0, 0, textureSize.x(), textureSize.y());
 }
 
 ///////////////////////////////////////////////////////////////////////////////////////////////
@@ -895,9 +910,35 @@ void SceneUtil::MWShadowTechnique::setPolygonOffset(float factor, float units)
     }
 }
 
+void MWShadowTechnique::setMaximumShadowMapDistance(float distance)
+{
+    if (_shadowedScene && _shadowedScene->getShadowSettings())
+        _shadowedScene->getShadowSettings()->setMaximumShadowMapDistance(distance);
+
+    osg::ref_ptr<osg::Uniform> newDistance = new osg::Uniform("maximumShadowMapDistance", distance);
+    for (auto& list : _uniforms)
+    {
+        for (auto& u : list)
+        {
+            if (u->getName() == "maximumShadowMapDistance")
+                u = newDistance;
+        }
+    }
+}
+
 void SceneUtil::MWShadowTechnique::setShadowFadeStart(float shadowFadeStart)
 {
     _shadowFadeStart = shadowFadeStart;
+
+    osg::ref_ptr<osg::Uniform> newFadeStart = new osg::Uniform("shadowFadeStart", shadowFadeStart);
+    for (auto& list : _uniforms)
+    {
+        for (auto& u : list)
+        {
+            if (u->getName() == "shadowFadeStart")
+                u = newFadeStart;
+        }
+    }
 }
 
 void SceneUtil::MWShadowTechnique::enableFrontFaceCulling()
@@ -931,13 +972,10 @@ void SceneUtil::MWShadowTechnique::setupCastingShader(Shader::ShaderManager & sh
     for (int alphaFunc = GL_NEVER; alphaFunc <= GL_ALWAYS; ++alphaFunc)
     {
         auto& program = _castingPrograms[alphaFunc - GL_NEVER];
-        program = new osg::Program();
-        program->addShader(castingVertexShader);
-        program->addShader(shaderManager.getShader("shadowcasting.frag", { {"alphaFunc", std::to_string(alphaFunc)},
-                                                                                    {"alphaToCoverage", "0"},
-                                                                                    {"adjustCoverage", "1"},
-                                                                                    {"useGPUShader4", useGPUShader4}
-                                                                                  }));
+        program = shaderManager.getProgram(castingVertexShader,
+            shaderManager.getShader("shadowcasting.frag",
+                { { "alphaFunc", std::to_string(alphaFunc) }, { "alphaToCoverage", "0" }, { "adjustCoverage", "1" },
+                    { "useGPUShader4", useGPUShader4 } }));
     }
 }
 
@@ -1352,6 +1390,8 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
         }
 #endif
 
+        const bool debug = settings->getDebugDraw();
+
         // 4. For each light/shadow map
         for (unsigned int sm_i=0; sm_i<numShadowMapsPerLight; ++sm_i)
         {
@@ -1367,6 +1407,9 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
                 OSG_INFO<<"Taking ShadowData from from of previous_sdl"<<std::endl;
                 sd = previous_sdl.front();
                 previous_sdl.erase(previous_sdl.begin());
+
+                if (!debug)
+                    sd->updateTextureSize();
             }
 
             osg::ref_ptr<osg::Camera> camera = sd->_camera;
@@ -1374,7 +1417,7 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
             camera->setProjectionMatrix(projectionMatrix);
             camera->setViewMatrix(viewMatrix);
 
-            if (settings->getDebugDraw())
+            if (debug)
             {
                 camera->getViewport()->x() = pos_x;
                 pos_x += static_cast<unsigned int>(camera->getViewport()->width()) + 40;

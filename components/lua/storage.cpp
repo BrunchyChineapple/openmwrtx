@@ -263,10 +263,15 @@ namespace LuaUtil
             if (fileSize == 0)
                 throw std::runtime_error("Storage file has zero length");
 
-            std::ifstream fin(path, std::fstream::binary);
+            std::ifstream fin(path, std::ios::binary);
+            if (!fin)
+                throw std::runtime_error("Failed to open storage file");
+
             // Read in blocks rather than a character at a time. This one is worth it on its own: the
             // measured global storage on this install is 2.9 MB, and it is read during startup.
             const std::string serializedData = Files::readAll(fin);
+            if (serializedData.size() != fileSize)
+                throw std::runtime_error("Storage file changed while reading");
             sol::table data = deserialize(state, serializedData);
             for (const auto& [sectionName, sectionTable] : data)
             {

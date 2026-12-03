@@ -1983,7 +1983,7 @@ namespace
                 // The layer textures are still reachable: CompositeMap keeps the quads it composites
                 // from, and each carries the same kind of state set as a near chunk's pass. Taking the
                 // first one is the same base-layer approximation already made above.
-                if (const Terrain::CompositeMap* composite = terrain->getCompositeMap())
+                if (const auto& composite = terrain->getCompositeMap())
                     mergeCompositeLayer(*composite, surface);
 
                 // Terrain is never a cutout. Its passes enable GL_BLEND because that is how the layers
