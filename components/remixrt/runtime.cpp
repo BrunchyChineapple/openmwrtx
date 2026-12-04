@@ -25,6 +25,7 @@
 #include <filesystem>
 #include <iterator>
 
+#include <SDL_system.h>
 #include <SDL_syswm.h>
 #include <SDL_video.h>
 
@@ -511,6 +512,20 @@ namespace RemixRT
         const bool presentsToScreen = envFlag("OPENMW_REMIX_PRESENT");
         const bool showPresentWindow = standaloneWindow || presentsToScreen;
         const HWND presentParent = (presentsToScreen && !standaloneWindow) ? gameWindow : nullptr;
+        if (std::getenv("OPENMW_REMIX_INPUT_PROBE"))
+        {
+            SDL_SetWindowsMessageHook(
+                [](void* parent, void* target, unsigned int message, Uint64 key, Sint64)
+                {
+                    if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN)
+                    {
+                        if (key == VK_ESCAPE || key == VK_F3 || key == VK_OEM_3)
+                            Log(Debug::Info) << "OpenMW input probe: Windows key " << key
+                                             << " for " << (target == parent ? "SDL window" : "another window");
+                    }
+                },
+                gameWindow);
+        }
         mImpl->mPresentWindow = createPresentWindow(width, height, showPresentWindow, presentParent);
         if (mImpl->mPresentWindow == nullptr)
         {

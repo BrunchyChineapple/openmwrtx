@@ -51,6 +51,7 @@ namespace MWRender
 
         /// Last written values. Sentinels are deliberately unreachable so the first update always writes:
         /// a NaN compares unequal to everything including itself, and -1 is outside the bool encoding.
+        float mExposureBias = std::numeric_limits<float>::quiet_NaN();
         float mSunElevation = std::numeric_limits<float>::quiet_NaN();
         float mSunRotation = std::numeric_limits<float>::quiet_NaN();
         float mSunIntensity = std::numeric_limits<float>::quiet_NaN();

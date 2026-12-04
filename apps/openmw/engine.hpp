@@ -377,12 +377,8 @@ namespace OMW
         /// enforces at most one in flight: while it is set, the copy is issued through the unsynchronised
         /// entry point so the image still updates without adding a second signal.
         bool mRemixSignalOutstanding = false;
-        // Whether the Remix developer menu currently owns the mouse. Tracked so the pointer is released
-        // on transitions only; doing it every frame re-warps the cursor and pins it again.
+        // Whether the visible Remix menu is handling the game's input events.
         bool mRemixMenuHasMouse = false;
-        // Pointer state to put back when the menu closes, captured when it opens.
-        bool mRemixSavedMouseRelative = false;
-        bool mRemixSavedMouseGrab = false;
         std::unique_ptr<VFS::Manager> mVFS;
         std::unique_ptr<Resource::ResourceSystem> mResourceSystem;
         std::shared_ptr<SceneUtil::WorkQueue> mWorkQueue;

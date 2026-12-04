@@ -23,7 +23,7 @@ namespace MWInput
 
         virtual ~MouseManager() = default;
 
-        void updateCursorMode();
+        void updateCursorMode(bool releasePointer = false);
         void update(float dt);
 
         void setCursorMode(MWBase::CursorMode mode) { mCursorMode = mode; }

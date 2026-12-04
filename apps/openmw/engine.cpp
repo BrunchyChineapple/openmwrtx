@@ -1268,74 +1268,18 @@ bool OMW::Engine::frame(unsigned frameNumber, float frametime)
             }
         }
 
-        // Hand the mouse over while Remix's developer menu is open, and take it back afterwards.
-        //
-        // The menu gets its cursor position from GetCursorPos, and in gameplay OpenMW holds the pointer
-        // in relative mode with the cursor grabbed, which pins the OS cursor in place. The menu then
-        // draws a cursor that does not track the mouse and receives clicks at a stale position -- it
-        // looks like the menu is ignoring input when in fact it is being told the mouse never moves.
-        //
-        // Remix normally solves this with rtx.blockInputToGameInUI, which signals the game over the
-        // 32-bit bridge. There is no bridge in a native host, so the host has to do it.
-        //
-        // Done through SDL directly, and not through MWBase::InputManager::changeInputMode, which was
-        // tried first and cannot work: MouseManager::updateCursorMode ignores the flag it is passed and
-        // derives both relative mode and grab from WindowManager::isGuiMode(). OpenMW's input API has
-        // no way to express "an external overlay wants the pointer", which is why the menu only becomes
-        // clickable when OpenMW happens to enter its own GUI mode -- on death, for instance.
-        //
-        // Safe to go behind SDLUtil::InputWrapper's back specifically because this is symmetric: the
-        // prior state is captured on open and restored on close, so the wrapper's cached values still
-        // describe reality either side of the menu being up. Transitions only, since
-        // updateCursorMode warps the cursor whenever it leaves relative mode.
+        // Release game input only when the Remix menu is visible. A direct presenter
+        // draws it into the child window while the compositor is disabled.
+        const bool menuIsOnScreen
+            = remixPresents || (mRemixComposite != nullptr && mRemixComposite->enabled());
+        const bool menuWantsMouse = mRemix->uiState() > 0 && menuIsOnScreen;
+        if (menuWantsMouse != mRemixMenuHasMouse)
         {
-            // Only when the menu can actually be seen. It is drawn into Remix's output image, so if the
-            // composite is not on screen the menu is invisible -- and handing it the pointer then, while
-            // OpenMW also stops acting on input, leaves the game apparently frozen with nothing to
-            // interact with and no visible way back. That is precisely what happened when the composite
-            // was mis-ordered behind OpenMW's scene resolve: pressing Alt+X looked like a hard lock-up.
-            // An overlay that cannot be shown does not get the pointer.
-            // When Remix presents, the menu is on screen in Remix's own window and the composite is off by
-            // design, so the composite's state no longer says anything about whether the menu is visible.
-            const bool menuIsOnScreen
-                = remixPresents || (mRemixComposite != nullptr && mRemixComposite->enabled());
-            const bool menuWantsMouse = mRemix->uiState() > 0 && menuIsOnScreen;
-            if (menuWantsMouse != mRemixMenuHasMouse)
-            {
-                mRemixMenuHasMouse = menuWantsMouse;
-                if (menuWantsMouse)
-                {
-                    mRemixSavedMouseRelative = SDL_GetRelativeMouseMode() == SDL_TRUE;
-                    mRemixSavedMouseGrab = mWindow != nullptr && SDL_GetWindowGrab(mWindow) == SDL_TRUE;
-                    SDL_SetRelativeMouseMode(SDL_FALSE);
-                    if (mWindow != nullptr)
-                        SDL_SetWindowGrab(mWindow, SDL_FALSE);
-                }
-                else
-                {
-                    SDL_SetRelativeMouseMode(mRemixSavedMouseRelative ? SDL_TRUE : SDL_FALSE);
-                    if (mWindow != nullptr)
-                        SDL_SetWindowGrab(mWindow, mRemixSavedMouseGrab ? SDL_TRUE : SDL_FALSE);
-
-                    // Then have OpenMW re-assert its own input state, rather than trusting that
-                    // restoring the two SDL flags was enough.
-                    //
-                    // While the menu is up, both sides have been touching cursor state: this code moved
-                    // the pointer out of relative mode, and the runtime drives the Win32 cursor display
-                    // counter to force its own cursor to be the only one visible. Putting back what we
-                    // personally changed leaves anything else out of step, and the symptom is OpenMW's
-                    // cursor never coming back after the menu has been used once.
-                    //
-                    // changeInputMode derives everything -- cursor visibility, mouse look, the GUI
-                    // cursor -- from the window manager's own idea of whether a GUI is open, so it is the
-                    // authoritative answer rather than a guess at what the state was.
-                    mInputManager->changeInputMode(mWindowManager->isGuiMode());
-                }
-                Log(Debug::Info) << "Remix: developer menu " << (menuWantsMouse ? "opened" : "closed")
-                                 << "; pointer " << (menuWantsMouse ? "released to it" : "returned")
-                                 << " (was relative=" << mRemixSavedMouseRelative
-                                 << " grab=" << mRemixSavedMouseGrab << ")";
-            }
+            mRemixMenuHasMouse = menuWantsMouse;
+            if (!menuWantsMouse)
+                mInputManager->changeInputMode(mWindowManager->isGuiMode());
+            Log(Debug::Info) << "Remix: developer menu " << (menuWantsMouse ? "opened" : "closed")
+                             << "; pointer " << (menuWantsMouse ? "released to it" : "returned");
         }
 
         // When the composite is on the readback path -- either forced, or because the handshake failed

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <system_error>
+#include <thread>
 
 namespace
 {
@@ -192,28 +194,57 @@ namespace MWRender::RemixStageBake
             }
             factored->setInternalTextureFormat(GL_RGBA8);
 
-            for (int y = 0; y < height; ++y)
-            {
-                unsigned char* row = factored->data(0, y);
-                for (int x = 0; x < width; ++x)
+            const auto bakeRows = [&](int firstRow, int endRow) {
+                for (int y = firstRow; y < endRow; ++y)
                 {
-                    const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(width);
-                    const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(height);
-
-                    osg::Vec4f colour = sampleWrapped(base, u, v);
-                    for (const Stage& stage : stages)
+                    unsigned char* row = factored->data(0, y);
+                    for (int x = 0; x < width; ++x)
                     {
-                        const osg::Vec4f sampled = sampleWrapped(*stage.mImage, u, v);
-                        // Colour only, and alpha left to the base, as in the folded path below.
-                        for (int channel = 0; channel < 3; ++channel)
-                            colour[channel] *= sampled[channel] * stage.mMultiplier;
-                    }
+                        const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(width);
+                        const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(height);
 
-                    for (int channel = 0; channel < 4; ++channel)
-                        row[4 * x + channel]
-                            = static_cast<unsigned char>(std::clamp(colour[channel], 0.0f, 1.0f) * 255.0f + 0.5f);
+                        osg::Vec4f colour = sampleWrapped(base, u, v);
+                        for (const Stage& stage : stages)
+                        {
+                            const osg::Vec4f sampled = sampleWrapped(*stage.mImage, u, v);
+                            // Colour only, and alpha left to the base, as in the folded path below.
+                            for (int channel = 0; channel < 3; ++channel)
+                                colour[channel] *= sampled[channel] * stage.mMultiplier;
+                        }
+
+                        for (int channel = 0; channel < 4; ++channel)
+                            row[4 * x + channel]
+                                = static_cast<unsigned char>(std::clamp(colour[channel], 0.0f, 1.0f) * 255.0f + 0.5f);
+                    }
                 }
+            };
+
+            constexpr int minParallelTexels = 256 * 256;
+            constexpr unsigned int maxWorkers = 8;
+            const int workerCount = width * height >= minParallelTexels
+                ? static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1u, maxWorkers))
+                : 1;
+            {
+                // Input images are read-only, and each worker owns a disjoint range of output rows.
+                std::vector<std::jthread> workers;
+                workers.reserve(workerCount - 1);
+                for (int worker = 1; worker < workerCount; ++worker)
+                {
+                    const int firstRow = height * worker / workerCount;
+                    const int endRow = height * (worker + 1) / workerCount;
+                    try
+                    {
+                        workers.emplace_back(bakeRows, firstRow, endRow);
+                    }
+                    catch (const std::system_error&)
+                    {
+                        bakeRows(firstRow, height);
+                        break;
+                    }
+                }
+                bakeRows(0, height / workerCount);
             }
+
 
             result.mImage = factored;
             result.mBaseTransformFactoredOut = true;

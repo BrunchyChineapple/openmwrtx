@@ -222,6 +222,15 @@ namespace MWRender
         // untouched, but nothing reads it now. It should come out of the signature on a tidying pass.
         static_cast<void>(exterior);
 
+        // A play profile can match a reference exposure separately in ordinary
+        // interiors and in cells that have outdoor weather, including quasi-exteriors.
+        // If either value is absent, leave the runtime's exposure control alone.
+        constexpr float unsetExposure = std::numeric_limits<float>::quiet_NaN();
+        static const float indoorExposure = envFloat("OPENMW_REMIX_INTERIOR_EXPOSURE", unsetExposure);
+        static const float outdoorExposure = envFloat("OPENMW_REMIX_EXTERIOR_EXPOSURE", unsetExposure);
+        if (std::isfinite(indoorExposure) && std::isfinite(outdoorExposure))
+            pushFloat("rtx.tonemap.exposureBias", sky.mHaveWeather ? outdoorExposure : indoorExposure, mExposureBias);
+
         // Runs once, and now only to establish the initial state rather than to undo an interior branch.
         if (mExterior != 1)
         {

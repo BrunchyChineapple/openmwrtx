@@ -33,14 +33,15 @@
 #include <osg/BlendFunc>
 #include <osg/Image>
 #include <osg/Light>
-#include <osg/Material>
 #include <osg/FrameStamp>
 #include <osg/StateSet>
 #include <osg/TexMat>
+#include <osg/Uniform>
 #include <osg/Texture2D>
 
 #include <components/debug/debuglog.hpp>
 #include <components/sceneutil/lightmanager.hpp>
+#include <components/sceneutil/material.hpp>
 #include <components/sceneutil/statesetupdater.hpp>
 #include <components/nifosg/controller.hpp>
 #include <osgParticle/Particle>
@@ -3143,18 +3144,18 @@ namespace
             // mAdditive above answers "does this surface accumulate", which correctly identifies flames and
             // does not identify smoke. Vanilla smoke and steam are SRC_ALPHA/ONE_MINUS_SRC_ALPHA and really
             // do occlude, yet they read bright in raster because NiMaterialProperty carries an emissive
-            // colour the fixed-function pipeline adds regardless of scene lighting. nifloader forwards it
-            // (setEmission from matprop->mEmissive), and where a NiVertexColorProperty asks for emissive
+            // colour the renderer adds regardless of scene lighting. nifloader forwards it
+            // to SceneUtil::Material, and where a NiVertexColorProperty asks for emissive
             // vertex colours it sets colour mode EMISSION with emission white, leaving the per-particle tint
             // to the vertex colours already submitted.
             //
             // Reading it here is what lets an alpha-blended particle be given the emission its asset asked
             // for instead of a constant guessed at in this file. Nothing consumed this before, which is why
             // [Remix PBR] reported emissive on 0% of materials while steam arrived nearly black.
-            if (const auto* material = dynamic_cast<const osg::Material*>(
+            if (const auto* material = dynamic_cast<const SceneUtil::Material*>(
                     stateSet.getAttribute(osg::StateAttribute::MATERIAL)))
             {
-                const osg::Vec4f emission = material->getEmission(osg::Material::FRONT_AND_BACK);
+                const osg::Vec4f emission = material->getEmission() * material->getEmissiveMultiplier();
                 surface.mEmissiveColor[0] = emission.r();
                 surface.mEmissiveColor[1] = emission.g();
                 surface.mEmissiveColor[2] = emission.b();
@@ -3163,10 +3164,8 @@ namespace
                 surface.mMaterialEmissive
                     = std::max(emission.r(), std::max(emission.g(), emission.b()));
 
-                // Diffuse carries both the tint and the material's own alpha: nifloader writes
-                // setDiffuse(FRONT_AND_BACK, Vec4f(matprop->mDiffuse, matprop->mAlpha)), so the opacity is
-                // in w. Both multiply what the albedo texture supplies.
-                const osg::Vec4f diffuse = material->getDiffuse(osg::Material::FRONT_AND_BACK);
+                // The diffuse color carries the tint and material alpha. Both multiply what the albedo texture supplies.
+                const osg::Vec4f diffuse = material->getDiffuse();
                 surface.mDiffuseColor[0] = diffuse.r();
                 surface.mDiffuseColor[1] = diffuse.g();
                 surface.mDiffuseColor[2] = diffuse.b();
@@ -3302,13 +3301,53 @@ namespace
             Log(Debug::Info) << line << " (" << sSeen.size() << " of " << kDistinctLimit << " distinct)";
         }
 
+        static void mergeAnimatedUvState(const osg::StateSet& stateSet, MWRender::RemixScene::SurfaceState& surface)
+        {
+            osg::Matrixf matrix;
+            const osg::Uniform* base = stateSet.getUniform("texMat0");
+            if (base == nullptr || !base->get(matrix))
+                return;
+
+            // OpenMW supplies UV controller output through a matrix uniform for each driven texture unit.
+            surface.mUvAnimated = true;
+            surface.mHasTexMat = !matrix.isIdentity();
+            surface.mTexMat[0] = matrix(0, 0);
+            surface.mTexMat[1] = matrix(0, 1);
+            surface.mTexMat[2] = matrix(1, 0);
+            surface.mTexMat[3] = matrix(1, 1);
+            surface.mTexMat[4] = matrix(3, 0);
+            surface.mTexMat[5] = matrix(3, 1);
+
+            surface.mTexMatUnits = 1u;
+            for (const auto& [name, entry] : stateSet.getUniformList())
+            {
+                if (name.size() != 7 || name.compare(0, 6, "texMat") != 0 || name[6] < '1' || name[6] > '9')
+                    continue;
+                osg::Matrixf other;
+                if (entry.first->get(other) && other == matrix)
+                    surface.mTexMatUnits |= 1u << (name[6] - '0');
+            }
+        }
+
         void pushState(osg::Node& node)
         {
             mCategoryStack.push_back(currentCategories() | categoriesFor(node.getNodeMask()));
 
             MWRender::RemixScene::SurfaceState surface = currentSurface();
             if (const osg::StateSet* stateSet = node.getStateSet())
+            {
                 mergeState(*stateSet, surface);
+                for (osg::Callback* callback = node.getUpdateCallback(); callback != nullptr;
+                     callback = callback->getNestedCallback())
+                {
+                    auto* updater = dynamic_cast<SceneUtil::StateSetUpdater*>(callback);
+                    if (updater != nullptr && findController<NifOsg::UVController>(*updater) != nullptr)
+                    {
+                        mergeAnimatedUvState(*stateSet, surface);
+                        break;
+                    }
+                }
+            }
 
             // State that animates, which until now only existed inside OpenMW's cull traversal.
             //
@@ -3365,8 +3404,12 @@ namespace
                 // The UV animation is kept for the stage bake, which needs to evaluate it at several phases
                 // rather than only at now. Only the *matrix* reaches the merged state set above, and one
                 // matrix is one frame of an animation -- see bakeExtraStages.
-                if (uv == nullptr)
-                    uv = findController<NifOsg::UVController>(*updater);
+                if (const auto* controller = findController<NifOsg::UVController>(*updater))
+                {
+                    mergeAnimatedUvState(animated, surface);
+                    if (uv == nullptr)
+                        uv = controller;
+                }
             }
 
             // A sheet replaces the per-frame albedo, so this has to come after every merge above.
@@ -5285,6 +5328,16 @@ namespace MWRender
         // asset is caught wrongly the way back has to not need a rebuild.
         static const bool blendAnimatedUv
             = envFlag("OPENMW_REMIX_BLEND_ANIMATED_UV", Settings::remix().mBlendAnimatedUv);
+        // These outdoor smoke sprites need soft opacity and illumination from the scene.
+        // Keep the additive and emissive paths for fire and other effects.
+        std::string_view textureName = image->getFileName();
+        const size_t directoryEnd = textureName.find_last_of("/\\");
+        if (directoryEnd != std::string_view::npos)
+            textureName.remove_prefix(directoryEnd + 1);
+        const bool chimneySmoke = textureName == "tx_smokealpha00a.dds";
+        const bool litSmoke = surface.mAlphaBlend
+            && (chimneySmoke || textureName == "apel_smoke_01.dds" || textureName == "apel_smoke_02.dds");
+
         const bool blendForAnimatedUv = blendAnimatedUv && surface.mUvAnimated && surface.mAlphaBlend
             && !surface.mPreferBlend && !surface.mAdditive;
 
@@ -5316,7 +5369,7 @@ namespace MWRender
         unsigned char alphaTestReference = surface.mAlphaTestReference;
         int blendType = kBlendTypeNone;
         if (surface.mAlphaBlend
-            && (surface.mPreferBlend || surface.mAdditive || blendForAnimatedUv || blendForMaterialAlpha))
+            && (litSmoke || surface.mPreferBlend || surface.mAdditive || blendForAnimatedUv || blendForMaterialAlpha))
         {
             // Additive gets the emissive blend type, which is the same translation the runtime applies to a
             // legacy SRC_ALPHA/ONE draw call. Note this stacks with the emissive term materialFor is handed
@@ -5325,7 +5378,7 @@ namespace MWRender
             //
             // An explicit alpha test is left in place alongside it. The rasteriser applies both -- test, then
             // blend -- so dropping one here would be less faithful, not simpler.
-            blendType = surface.mAdditive ? kBlendTypeAlphaEmissive : kBlendTypeAlpha;
+            blendType = surface.mAdditive && !litSmoke ? kBlendTypeAlphaEmissive : kBlendTypeAlpha;
         }
         else if (alphaTestReference == 0 && surface.mAlphaBlend)
         {
@@ -5363,7 +5416,7 @@ namespace MWRender
         // until now OpenMW read it off the mesh, tagged it, and this function dropped it. The runtime's
         // emissive slot was only ever fed the albedo, and only for additive particles.
         unsigned long long glowHash = 0;
-        if (surface.mEmissiveMap != nullptr && surface.mEmissiveMap->getImage() != nullptr)
+        if (!litSmoke && surface.mEmissiveMap != nullptr && surface.mEmissiveMap->getImage() != nullptr)
             glowHash = textureFor(*surface.mEmissiveMap->getImage(), true);
 
         // Recorded before the material-emissive fallback below can put the albedo into that slot, so "does
@@ -5377,7 +5430,12 @@ namespace MWRender
         // additive particle brings zero. A figure the caller supplied still wins, so a flame that also
         // carries a glow map keeps the particle scale rather than being dimmed to this one.
         static const float glowIntensity = envFloat("OPENMW_REMIX_GLOW_INTENSITY", Settings::remix().mGlowIntensity);
+        // The chimney uses flat billboards. A small visibility floor stands in for
+        // scattering through the plume when neither side of the billboard is directly lit.
+        constexpr float chimneySmokeVisibility = 0.006f;
         float emissiveIntensity = emissive;
+        if (litSmoke)
+            emissiveIntensity = chimneySmoke ? chimneySmokeVisibility : 0.0f;
         if (glowHash != 0 && emissiveIntensity <= 0.0f)
             emissiveIntensity = glowIntensity;
 
@@ -5426,7 +5484,7 @@ namespace MWRender
         static const float effectEmissiveScale
             = envFloat("OPENMW_REMIX_PARTICLE_EMISSIVE", Settings::remix().mParticleEmissive);
         const float declaredEmissiveScale = blendForAnimatedUv ? effectEmissiveScale : materialEmissiveScale;
-        if (emissiveIntensity <= 0.0f && surface.mMaterialEmissive > 0.0f)
+        if (!litSmoke && emissiveIntensity <= 0.0f && surface.mMaterialEmissive > 0.0f)
         {
             emissiveIntensity = surface.mMaterialEmissive * declaredEmissiveScale;
 
@@ -5732,7 +5790,7 @@ namespace MWRender
                              << (!surface.mAlphaBlend
                                      ? "none"
                                      : (surface.mAdditive
-                                            ? "additive"
+                                            ? (litSmoke ? "litSmoke" : "additive")
                                             : (surface.mPreferBlend
                                                    ? "prefer"
                                                    : (blendForMaterialAlpha

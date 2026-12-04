@@ -61,7 +61,8 @@ namespace MWInput
 
         if (disableControls)
         {
-            mMouseManager->updateCursorMode();
+            // A caller that takes over input events also owns the unconfined pointer.
+            mMouseManager->updateCursorMode(disableEvents);
             return;
         }
 

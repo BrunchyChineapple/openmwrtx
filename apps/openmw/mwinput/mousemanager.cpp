@@ -198,10 +198,10 @@ namespace MWInput
             { MWBase::LuaManager::InputEvent::MouseButtonPressed, arg.button });
     }
 
-    void MouseManager::updateCursorMode()
+    void MouseManager::updateCursorMode(bool releasePointer)
     {
         bool wasRelative = mInputWrapper->getMouseRelative();
-        bool isRelative = mCursorMode == MWBase::CursorMode::Locked;
+        bool isRelative = !releasePointer && mCursorMode == MWBase::CursorMode::Locked;
 
         // Relative mode locks the cursor and disables mouse acceleration. The other
         // modes use normal system cursor movement.
@@ -209,11 +209,11 @@ namespace MWInput
 
         // Relative mode always confines the pointer. Confined mode does so without
         // using relative input, while Free mode allows the pointer to leave the window.
-        mInputWrapper->setGrabPointer(mCursorMode != MWBase::CursorMode::Free);
+        mInputWrapper->setGrabPointer(!releasePointer && mCursorMode != MWBase::CursorMode::Free);
 
         // we switched to non-relative mode, move our cursor to where the in-game
         // cursor is
-        if (!isRelative && wasRelative != isRelative)
+        if (!releasePointer && !isRelative && wasRelative)
         {
             warpMouse();
         }

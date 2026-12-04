@@ -1,5 +1,7 @@
 #include "sdlinputwrapper.hpp"
 
+#include <cstdlib>
+
 #include <components/debug/debuglog.hpp>
 #include <components/settings/values.hpp>
 
@@ -116,6 +118,9 @@ namespace SDLUtil
                     mMouseListener->mouseReleased(evt.button, evt.button.button);
                     break;
                 case SDL_KEYDOWN:
+                    if ((evt.key.keysym.sym == SDLK_ESCAPE || evt.key.keysym.sym == SDLK_F3)
+                        && std::getenv("OPENMW_REMIX_INPUT_PROBE"))
+                        Log(Debug::Info) << "OpenMW input probe: SDL key down " << SDL_GetKeyName(evt.key.keysym.sym);
                     mKeyboardListener->keyPressed(evt.key);
 
                     if (!isModifierHeld(KMOD_ALT) && evt.key.keysym.sym >= SDLK_F1 && evt.key.keysym.sym <= SDLK_F12)
