@@ -2254,7 +2254,7 @@ void OMW::Engine::prepareEngine()
 
                 // Feeds OpenMW's scene graph to Remix. Without it the runtime has a camera and nothing
                 // else, never enters its raytracing path, and produces no output at all.
-                mRemixScene = std::make_unique<MWRender::RemixScene>(*mRemix);
+                mRemixScene = std::make_unique<MWRender::RemixScene>(*mRemix, mCfgMgr.getUserDataPath());
 
                 // Drives the runtime's own sky, sun, moons and fog from OpenMW's weather. Separate from
                 // the scene because it submits no geometry: Remix builds the sun and each moon as distant

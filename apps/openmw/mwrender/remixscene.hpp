@@ -2,6 +2,7 @@
 #define OPENMW_MWRENDER_REMIXSCENE_H
 
 #include <cstdint>
+#include <filesystem>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -70,7 +71,7 @@ namespace MWRender
     class RemixScene
     {
     public:
-        explicit RemixScene(RemixRT::Runtime& runtime);
+        RemixScene(RemixRT::Runtime& runtime, const std::filesystem::path& userDataPath);
         ~RemixScene();
 
         RemixScene(const RemixScene&) = delete;

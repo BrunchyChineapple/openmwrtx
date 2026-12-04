@@ -531,11 +531,10 @@ namespace RemixRT
         ///        channel passes through unattenuated.
         /// @param measurementDistance in the same units as the geometry -- OpenMW units, so a value
         ///        that looks right for a metre-scaled game will be roughly seventy times too short.
-        /// @param normalPath optional normal map or sprite sheet. A null path leaves the material smooth.
         /// @return an opaque handle, or 0 on failure.
         unsigned long long createTranslucentMaterial(unsigned long long hash, float refractiveIndex,
-            const float* transmittance, float measurementDistance, const wchar_t* normalPath = nullptr,
-            unsigned char spriteSheetRows = 0, unsigned char spriteSheetCols = 0, unsigned char spriteSheetFps = 0);
+            const float* transmittance, float measurementDistance, const std::wstring& normalTexture = {},
+            unsigned char spriteSheetRows = 1, unsigned char spriteSheetCols = 1, unsigned char spriteSheetFps = 0);
 
         /// Releases a material.
         void destroyMaterial(unsigned long long material);

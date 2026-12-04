@@ -242,38 +242,8 @@ namespace MWRender
         {
             const osg::Vec3f& dir = sky.mSunDirection;
 
-            // Normalised before asin, which the vector handed over is not.
-            //
-            // WeatherManager builds the orbit in Morrowind's own units and RenderingManager rewrites the
-            // height to 400 - |x| (renderingmanager.cpp, setSunDirection), so this arrives with components
-            // in the hundreds. Passing that to asin meant the clamp did all the work: z stays above 1 for
-            // every part of the orbit except the last quarter of a percent at each end, so the elevation
-            // pushed to the atmosphere was pinned at exactly 90 degrees -- the sun directly overhead -- for
-            // the whole day and, mirrored, the whole night. It then slewed through the entire real range
-            // inside the thin window where z finally drops below 1.
-            //
-            // On screen that is a sun which holds still all day and then lurches through sunrise and
-            // sunset, appearing to rise a second time as the mirror below takes effect. Normalising restores
-            // the curve the geometry already describes: zero at both horizons, near-overhead at midday, and
-            // smooth between.
-            //
-            // Only the elevation was wrong. The rotation below is an azimuth in the horizontal plane, where
-            // atan2 needs no normalisation and the constant -75 simply offsets the arc.
-            const float length = dir.length();
-            float elevation = length > 0.0f
-                ? std::asin(std::clamp(dir.z() / length, -1.0f, 1.0f)) * kRadToDeg
-                : 0.0f;
+            const float elevation = std::asin(std::clamp(dir.z(), -1.0f, 1.0f)) * kRadToDeg;
             const float rotation = std::atan2(dir.x(), dir.y()) * kRadToDeg;
-
-            // OpenMW's sun never descends. WeatherManager builds the orbit as (-400*orbit, 75, -100) and
-            // RenderingManager rewrites the height to 400 - |x|, which is zero at both horizons and
-            // maximal in between -- so the same curve is traced during the night as during the day, and
-            // at midnight the sun reads as overhead. OpenMW does not care because it swaps in the night
-            // skybox and stops drawing the disc, but Remix's atmosphere takes the elevation literally and
-            // would light the world at midnight. Mirroring it below the horizon is what the night flag is
-            // for.
-            if (sky.mNight)
-                elevation = -elevation;
 
             pushFloat("rtx.atmosphere.sunElevation", elevation, mSunElevation);
             pushFloat("rtx.atmosphere.sunRotation", rotation, mSunRotation);
@@ -321,31 +291,12 @@ namespace MWRender
 
             pushFloat("rtx.atmosphere.sunIntensity", sunIntensity, mSunIntensity);
 
-            // Logged on every day/night changeover, because the mirror above is the one claim in this file
-            // that has never been checked against a running game.
-            //
-            // OpenMW's sun does not descend -- RenderingManager rewrites its height to 400 - |x|, so the
-            // orbit is a dome traced twice a day -- and the comment above asserts that negating the elevation
-            // puts it correctly below the horizon at night. If that is wrong, the runtime lights the sky with
-            // a sun at or near the horizon all night, and no night-sky option can be seen against it: airglow
-            // and stars are small additive terms next to sun-scattered sky, which is exactly what "the slider
-            // does nothing" looks like from the outside.
-            //
-            // Printing the inputs alongside the result so the arithmetic can be checked rather than trusted:
-            // a night elevation that is not strongly negative is the bug, and the raw direction says whether
-            // the fault is the mirror or the direction feeding it.
-            const int night = sky.mNight ? 1 : 0;
+            const int night = dir.z() < 0.0f ? 1 : 0;
             if (night != mLoggedNight)
             {
                 mLoggedNight = night;
-                Log(Debug::Info) << "Remix sky: " << (sky.mNight ? "NIGHT" : "DAY")
-                                 << " -- sunDirection (" << dir.x() << ", " << dir.y() << ", " << dir.z()
-                                 << ") len " << length << "; elevation " << elevation << " deg, rotation "
-                                 << rotation << " deg"
-                                 << (sky.mNight && elevation > -10.0f
-                                            ? "  <-- sun is NOT below the horizon at night; the sky is being"
-                                              " lit as twilight and no night-sky option can be seen against it"
-                                            : "");
+                Log(Debug::Info) << "Remix sky: " << (night ? "NIGHT" : "DAY")
+                                 << " -- solar elevation " << elevation << " deg, rotation " << rotation << " deg";
             }
         }
 
@@ -393,16 +344,9 @@ namespace MWRender
             pushBool(moons[i].mEnabledKey, moons[i].mState->mMoonAlpha > 0.01f, mMoonEnabled[i]);
         }
 
-        // Stars and airglow follow OpenMW's own day/night decision rather than the sun's elevation, so
-        // they change over at the same moment the game's sky does.
-        // Night brightness is a value here, not a flag. starBrightness multiplies the star field and the
-        // blue cloud night-glow coupled to it, and its tuned default is 0.5 -- which no rtx.conf in this
-        // project or the Morrowind Remix reference overrides. Writing 1.0 to mean "stars are on" therefore
-        // doubled the night sky against the very default both configurations rely on, and that was the whole
-        // of this host reading brighter at night. Day still writes 0, because off is off rather than a
-        // brightness.
-        pushFloat("rtx.atmosphere.starBrightness",
-            sky.mNight ? envFloat("OPENMW_REMIX_NIGHT_STARS", Settings::remix().mNightStarBrightness) : 0.0f,
+        // Use the weather fade for stars independently of the signed solar orbit.
+        const float nightStars = envFloat("OPENMW_REMIX_NIGHT_STARS", Settings::remix().mNightStarBrightness);
+        pushFloat("rtx.atmosphere.starBrightness", nightStars * std::clamp(sky.mNightFade, 0.0f, 1.0f),
             mStarBrightness);
 
         // nightSkyBrightness is deliberately not written from here, and this is now measured rather than

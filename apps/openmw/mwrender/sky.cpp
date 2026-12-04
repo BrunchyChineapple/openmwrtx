@@ -621,7 +621,7 @@ namespace MWRender
         mState.mFogDepth = weather.mFogDepth;
         mState.mWindSpeed = weather.mWindSpeed;
         mState.mCloudSpeed = weather.mCloudSpeed;
-        mState.mNight = weather.mNight;
+        mState.mNightFade = weather.mNightFade;
         mState.mIsStorm = weather.getIsStorm();
         mState.mStormDirection = weather.mStormDirection;
         // Whether this cell's weather should be *shown*, not whether weather has ever been computed. The
@@ -885,14 +885,15 @@ namespace MWRender
         mSun->setVisible(false);
     }
 
-    void SkyManager::setSunDirection(const osg::Vec3f& direction)
+    void SkyManager::setSunDirection(const osg::Vec3f& direction, bool belowHorizon)
     {
-        // Recorded before the mCreated guard, and normalised here rather than by the consumer, so
-        // getState() reports the same unit vector Sun::setDirection places the disc along.
+        // The raster sky hides its mirrored night orbit. Remix needs the actual direction below the horizon.
         const float length = direction.length();
         if (length > 0.f)
         {
             mState.mSunDirection = direction / length;
+            if (belowHorizon)
+                mState.mSunDirection.z() = -mState.mSunDirection.z();
             mState.mHaveSunDirection = true;
         }
 

@@ -81,7 +81,7 @@ namespace MWRender
 
         osg::Vec3f getStormParticleDirection() const { return mStormParticleDirection; }
 
-        void setSunDirection(const osg::Vec3f& direction);
+        void setSunDirection(const osg::Vec3f& direction, bool belowHorizon);
 
         void setMasserState(const MoonState& state);
         void setSecundaState(const MoonState& state);
@@ -116,8 +116,7 @@ namespace MWRender
         /// sun's Z before it arrives here.
         struct State
         {
-            /// Direction toward the sun, normalised. Never below the horizon: OpenMW's orbit model sets
-            /// z = 400 - |x|, so a consumer that needs a night sun has to use mNight to put it there.
+            /// Normalised direction toward the sun, signed according to the solar orbit.
             osg::Vec3f mSunDirection{ 0.f, 0.f, 1.f };
             bool mHaveSunDirection = false;
             MoonState mMasser{};
@@ -132,7 +131,7 @@ namespace MWRender
             float mFogDepth = 0.f;
             float mWindSpeed = 0.f;
             float mCloudSpeed = 0.f;
-            bool mNight = false;
+            float mNightFade = 0.f;
             bool mIsStorm = false;
             osg::Vec3f mStormDirection{ 0.f, 1.f, 0.f };
             bool mHaveWeather = false;

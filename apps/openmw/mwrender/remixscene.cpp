@@ -3487,7 +3487,7 @@ namespace
 
 namespace MWRender
 {
-    RemixScene::RemixScene(RemixRT::Runtime& runtime)
+    RemixScene::RemixScene(RemixRT::Runtime& runtime, const std::filesystem::path& userDataPath)
         : mRuntime(runtime)
     {
         // One shared material until textures are wired up. Mid-grey and fairly rough, because a
@@ -3616,20 +3616,18 @@ namespace MWRender
         // is a murky green-brown, so red is absorbed hardest.
         constexpr unsigned long long kWaterMaterialHash = 0x0B7A5E'0000'0002ull;
         const float waterTransmittance[3] = { 0.35f, 0.75f, 0.60f };
-        // The standalone launcher runs from its own profile, where setup installs the water flipbook.
-        std::error_code waterPathError;
-        const auto waterPath
-            = std::filesystem::absolute("rtx-remix/water/CommonWaterNormalsFlipbook.dds", waterPathError);
-        const auto waterNormal = !waterPathError && std::filesystem::is_regular_file(waterPath, waterPathError)
-            ? waterPath.wstring()
-            : std::wstring{};
+        const auto normalMapPath = userDataPath / "rtx-remix" / "water" / "CommonWaterNormalsFlipbook.dds";
+        std::error_code normalMapError;
+        const bool hasWaterNormalMap = std::filesystem::is_regular_file(normalMapPath, normalMapError);
+        // The bundled normal map has 120 frames arranged in twelve columns and ten rows.
+        const auto normalMap = hasWaterNormalMap ? normalMapPath.wstring() : std::wstring{};
         mWaterMaterial = mRuntime.createTranslucentMaterial(kWaterMaterialHash, 1.33f,
-            waterTransmittance, 280.0f, waterNormal.empty() ? nullptr : waterNormal.c_str(), 10, 12, 20);
+            waterTransmittance, 280.0f, normalMap, 10, 12, 20);
         if (mWaterMaterial == 0)
             Log(Debug::Warning) << "Remix scene: could not create the water material; water will use the "
                                    "untextured fallback and read as a solid plane";
-        else if (!waterNormal.empty())
-            Log(Debug::Info) << "Remix scene: animated water normal map from " << waterPath;
+        else if (hasWaterNormalMap)
+            Log(Debug::Info) << "Remix scene: using the animated profile water normal map (12 x 10 at 20 fps)";
 
         // Strongly emissive so it cannot be confused with a dim surface or lost to auto-exposure.
         constexpr unsigned long long kProbeMaterialHash = 0x0B7A5E'0000'0010ull;
