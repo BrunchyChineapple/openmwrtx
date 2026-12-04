@@ -1277,7 +1277,8 @@ namespace RemixRT
     }
 
     unsigned long long Runtime::createTranslucentMaterial(unsigned long long hash,
-        float refractiveIndex, const float* transmittance, float measurementDistance)
+        float refractiveIndex, const float* transmittance, float measurementDistance, const wchar_t* normalPath,
+        unsigned char spriteSheetRows, unsigned char spriteSheetCols, unsigned char spriteSheetFps)
     {
         if (!mImpl->mStarted || mImpl->mApi.CreateMaterial == nullptr || hash == 0
             || transmittance == nullptr)
@@ -1297,6 +1298,13 @@ namespace RemixRT
         material.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO;
         material.pNext = &translucent;
         material.hash = hash;
+        if (normalPath != nullptr)
+        {
+            material.normalTexture = normalPath;
+            material.spriteSheetRow = spriteSheetRows;
+            material.spriteSheetCol = spriteSheetCols;
+            material.spriteSheetFps = spriteSheetFps;
+        }
         applyDefaultSamplerState(material);
 
         remixapi_MaterialHandle handle = nullptr;
