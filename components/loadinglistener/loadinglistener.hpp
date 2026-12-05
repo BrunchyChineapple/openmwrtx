@@ -6,6 +6,13 @@
 
 namespace Loading
 {
+    enum class Background
+    {
+        Default,
+        Splash,
+        ResumeSplash,
+    };
+
     class Listener
     {
     public:
@@ -22,7 +29,7 @@ namespace Loading
         /// periodically.
         /// @note It is best to use the ScopedLoad object instead of using loadingOn()/loadingOff() directly,
         ///  so that the loading is exception safe.
-        virtual void loadingOn() {}
+        virtual void loadingOn(Background background = Background::Default) {}
         virtual void loadingOff() {}
 
         /// Set the total range of progress (e.g. the number of objects to load).
@@ -49,11 +56,11 @@ namespace Loading
     {
         std::unique_ptr<Listener, LoadingOff> mListener;
 
-        explicit ScopedLoad(Listener* listener)
+        explicit ScopedLoad(Listener* listener, Background background = Background::Default)
             : mListener(listener)
         {
             if (mListener != nullptr)
-                mListener->loadingOn();
+                mListener->loadingOn(background);
         }
     };
 }

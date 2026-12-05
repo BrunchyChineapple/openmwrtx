@@ -88,10 +88,17 @@ namespace MWWorld
             bool mChangeEvent;
         };
 
+        enum class CellLoad
+        {
+            None,
+            Streamed,
+            Transition,
+        };
+
         CellStore* mCurrentCell; // the cell the player is in
         CellStoreCollection mActiveCells;
         bool mCellChanged;
-        bool mCellLoaded = false;
+        CellLoad mCellLoad = CellLoad::None;
         MWWorld::World& mWorld;
         MWPhysics::PhysicsSystem* mPhysics;
         MWRender::RenderingManager& mRendering;
@@ -162,9 +169,10 @@ namespace MWWorld
         bool hasCellChanged() const;
         ///< Has the set of active cells changed, since the last frame?
 
-        bool hasCellLoaded() const { return mCellLoaded; }
+        bool hasCellLoaded() const { return mCellLoad != CellLoad::None; }
+        bool hasCellTransition() const { return mCellLoad == CellLoad::Transition; }
 
-        void resetCellLoaded() { mCellLoaded = false; }
+        void resetCellLoaded() { mCellLoad = CellLoad::None; }
 
         void changeToInteriorCell(
             std::string_view cellName, const ESM::Position& position, bool adjustPlayerPos, bool changeEvent = true);

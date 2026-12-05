@@ -36,6 +36,7 @@
 
 #include <components/files/collections.hpp>
 
+#include <components/remixrt/runtime.hpp>
 #include <components/resource/bulletshape.hpp>
 #include <components/resource/resourcesystem.hpp>
 #include <components/resource/scenemanager.hpp>
@@ -1626,8 +1627,11 @@ namespace MWWorld
 
         if (mWorldScene->hasCellLoaded())
         {
-            mNavigator->wait(DetourNavigator::WaitConditionType::requiredTilesPresent,
-                MWBase::Environment::get().getWindowManager()->getLoadingScreen());
+            auto* listener = MWBase::Environment::get().getWindowManager()->getLoadingScreen();
+            Loading::ScopedLoad transition(
+                mWorldScene->hasCellTransition() && RemixRT::nestedFramePresenterInstalled() ? listener : nullptr,
+                Loading::Background::ResumeSplash);
+            mNavigator->wait(DetourNavigator::WaitConditionType::requiredTilesPresent, listener);
             mWorldScene->resetCellLoaded();
         }
 

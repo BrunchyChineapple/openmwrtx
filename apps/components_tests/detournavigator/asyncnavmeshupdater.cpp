@@ -91,7 +91,7 @@ namespace
         {
             ScopedUpdateGuard mGuard;
 
-            void loadingOn() override { mGuard.reset(); }
+            void loadingOn(Loading::Background) override { mGuard.reset(); }
         };
 
         mSettings.mMinUpdateInterval = std::chrono::milliseconds(0);

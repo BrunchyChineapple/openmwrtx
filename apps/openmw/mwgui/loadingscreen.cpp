@@ -205,7 +205,7 @@ namespace MWGui
         osg::BoundingSphere computeBound(const osg::Node&) const override { return osg::BoundingSphere(); }
     };
 
-    void LoadingScreen::loadingOn()
+    void LoadingScreen::loadingOn(Loading::Background background)
     {
         // Early-out if already on
         if (mNestedLoadingCount++ > 0 && mMainWidget->getVisible())
@@ -226,30 +226,23 @@ namespace MWGui
 
         setVisible(true);
 
-        mShowWallpaper = MWBase::Environment::get().getStateManager()->getState() == MWBase::StateManager::State_NoGame;
-
+        const auto state = MWBase::Environment::get().getStateManager()->getState();
+        const bool mainMenuLoad = state == MWBase::StateManager::State_NoGame;
+        mShowWallpaper = mainMenuLoad
+            || (background != Loading::Background::Default && RemixRT::nestedFramePresenterInstalled()
+                && !mSplashScreens.empty());
+        mDelayFirstDraw = !mainMenuLoad;
         if (mShowWallpaper)
         {
-            changeWallpaper();
+            if (background == Loading::Background::ResumeSplash && !mainMenuLoad)
+                mSceneImage->setVisible(false);
+            else
+                changeWallpaper();
         }
-
-        // Which of the two backgrounds this screen will use, and the layout it will use it at.
-        //
-        // The two are entirely different mechanisms and only one of them was ever in question: wallpaper
-        // mode puts a splash image from splash/ into a widget, while scene mode shows a texture copied
-        // from the framebuffer. The selector is the game state, not the kind of load, so a save loaded
-        // from the main menu takes wallpaper mode and every cell load afterwards takes scene mode --
-        // which is why one loading screen per session can look right while the rest do not.
-        //
-        // The canvas size and the box rect are here because a widget laid out against a canvas of one size
-        // and composited into an image of another lands in the wrong place at the wrong scale, and telling
-        // that apart from a missing background needs both numbers rather than a screenshot.
         if (RemixRT::diagEnabled(RemixRT::Diag::LoadingScreen))
         {
             Log(Debug::Info) << "Loading screen on: " << (mShowWallpaper ? "wallpaper" : "scene") << " mode"
-                             << " (state " << static_cast<int>(MWBase::Environment::get()
-                                                                   .getStateManager()
-                                                                   ->getState())
+                             << " (state " << static_cast<int>(state)
                              << ", " << mSplashScreens.size() << " splash images known)"
                              << "; canvas " << mMainWidget->getWidth() << "x" << mMainWidget->getHeight()
                              << ", loading box " << mLoadingBox->getWidth() << "x"
@@ -297,6 +290,7 @@ namespace MWGui
 
     void LoadingScreen::changeWallpaper()
     {
+        mLastWallpaperChangeTime = mTimer.time_m();
         if (!mSplashScreens.empty())
         {
             std::string const& randomSplash = mSplashScreens.at(Misc::Rng::rollDice(mSplashScreens.size()));
@@ -362,7 +356,7 @@ namespace MWGui
             diff -= mProgress / static_cast<float>(mProgressBar->getScrollRange()) * 100.f;
         }
 
-        if (!mShowWallpaper && diff < initialDelay * 1000)
+        if (mDelayFirstDraw && diff < initialDelay * 1000)
             return false;
         return true;
     }
@@ -399,10 +393,7 @@ namespace MWGui
             return;
 
         if (mShowWallpaper && mTimer.time_m() > mLastWallpaperChangeTime + 5000 * 1)
-        {
-            mLastWallpaperChangeTime = mTimer.time_m();
             changeWallpaper();
-        }
 
         if (!mShowWallpaper && mLastRenderTime < mLoadingOnTime)
         {

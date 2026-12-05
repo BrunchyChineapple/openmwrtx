@@ -20,6 +20,7 @@
 #include <components/loadinglistener/loadinglistener.hpp>
 #include <components/misc/convert.hpp>
 #include <components/misc/resourcehelpers.hpp>
+#include <components/remixrt/runtime.hpp>
 #include <components/resource/resourcesystem.hpp>
 #include <components/resource/scenemanager.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
@@ -699,7 +700,7 @@ namespace MWWorld
         if (changeEvent)
             mCellChanged = true;
 
-        mCellLoaded = true;
+        mCellLoad = CellLoad::Streamed;
     }
 
     void Scene::addPostponedPhysicsObjects()
@@ -940,7 +941,8 @@ namespace MWWorld
 
         Loading::Listener* loadingListener = MWBase::Environment::get().getWindowManager()->getLoadingScreen();
         loadingListener->setLabel("#{OMWEngine:LoadingInterior}");
-        Loading::ScopedLoad load(loadingListener);
+        const auto background = mCurrentCell == &cell ? Loading::Background::Default : Loading::Background::Splash;
+        Loading::ScopedLoad load(loadingListener, background);
 
         if (mCurrentCell == &cell)
         {
@@ -987,7 +989,7 @@ namespace MWWorld
         if (changeEvent)
             mCellChanged = true;
 
-        mCellLoaded = true;
+        mCellLoad = CellLoad::Transition;
 
         if (useFading)
             MWBase::Environment::get().getWindowManager()->fadeScreenIn(0.5);
@@ -1007,10 +1009,15 @@ namespace MWWorld
 
         const osg::Vec2i cellIndex(current.getCell()->getGridX(), current.getCell()->getGridY());
 
+        Loading::Listener* loadingListener = RemixRT::nestedFramePresenterInstalled()
+            ? MWBase::Environment::get().getWindowManager()->getLoadingScreen()
+            : nullptr;
+        Loading::ScopedLoad load(loadingListener, Loading::Background::Splash);
         changeCellGrid(position.asVec3(),
             ESM::ExteriorCellLocation(cellIndex.x(), cellIndex.y(), current.getCell()->getWorldSpace()), changeEvent);
 
         changePlayerCell(current, position, adjustPlayerPos);
+        mCellLoad = CellLoad::Transition;
 
         if (changeEvent)
             MWBase::Environment::get().getWindowManager()->fadeScreenIn(0.5);
