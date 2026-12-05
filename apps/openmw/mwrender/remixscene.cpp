@@ -3643,7 +3643,7 @@ namespace MWRender
             mRuntime.destroyMesh(cached.mHandle);
         mMeshes.clear();
         for (const auto& [key, cached] : mLights)
-            mRuntime.destroyLight(cached.mHandle);
+            releaseLight(cached);
         mLights.clear();
         if (mProbeMesh != 0)
             mRuntime.destroyMesh(mProbeMesh);
@@ -3783,7 +3783,7 @@ namespace MWRender
         auto found = mLights.find(key);
         if (found != mLights.end())
         {
-            const CachedLight& cached = found->second;
+            CachedLight& cached = found->second;
             const bool moved = std::abs(cached.mPosition[0] - position[0]) > kLightMoveEpsilon
                 || std::abs(cached.mPosition[1] - position[1]) > kLightMoveEpsilon
                 || std::abs(cached.mPosition[2] - position[2]) > kLightMoveEpsilon;
@@ -3801,9 +3801,23 @@ namespace MWRender
             // the cache silently wrong the moment that stops being true, for no saving worth having.
             const bool resized = cached.mRadius != mLightRadius;
 
+            if (cached.mRetained)
+            {
+                cached.mLastUsedFrame = mFrame;
+                if ((moved || recoloured || resized)
+                    && mRuntime.updateSceneSphereLight(cached.mHandle, position, radiance, mLightRadius))
+                {
+                    std::copy(std::begin(position), std::end(position), std::begin(cached.mPosition));
+                    std::copy(std::begin(radiance), std::end(radiance), std::begin(cached.mRadiance));
+                    cached.mRadius = mLightRadius;
+                }
+                ++mLastLightCount;
+                return;
+            }
+
             if (!moved && !recoloured && !resized)
             {
-                found->second.mLastUsedFrame = mFrame;
+                cached.mLastUsedFrame = mFrame;
                 if (mRuntime.drawLight(cached.mHandle))
                     ++mLastLightCount;
                 return;
@@ -3860,13 +3874,16 @@ namespace MWRender
             ? reuseHash
             : RemixRT::AssetHash::avoidZero(RemixRT::AssetHash::d3d9SphereLight(position, mLightRadius));
 
-        const unsigned long long handle
-            = mRuntime.createSphereLight(hash, position, radiance, mLightRadius);
+        const bool retained = mRuntime.supportsSceneLights();
+        const unsigned long long handle = retained
+            ? mRuntime.addSceneSphereLight(hash, position, radiance, mLightRadius)
+            : mRuntime.createSphereLight(hash, position, radiance, mLightRadius);
         if (handle == 0)
             return;
 
         CachedLight cached;
         cached.mHandle = handle;
+        cached.mRetained = retained;
         cached.mLastUsedFrame = mFrame;
         std::copy(std::begin(position), std::end(position), std::begin(cached.mPosition));
         std::copy(std::begin(radiance), std::end(radiance), std::begin(cached.mRadiance));
@@ -3874,7 +3891,7 @@ namespace MWRender
         cached.mHash = hash;
         mLights.emplace(key, cached);
 
-        if (mRuntime.drawLight(handle))
+        if (retained || mRuntime.drawLight(handle))
             ++mLastLightCount;
     }
 
@@ -3916,6 +3933,14 @@ namespace MWRender
         }
     }
 
+    void RemixScene::releaseLight(const CachedLight& light)
+    {
+        if (light.mRetained)
+            mRuntime.removeSceneLight(light.mHandle);
+        else
+            mRuntime.destroyLight(light.mHandle);
+    }
+
     void RemixScene::releaseStaleLights()
     {
         // No grace period, unlike meshes. A light is cheap to recreate -- there is no vertex data to
@@ -3925,7 +3950,7 @@ namespace MWRender
         {
             if (it->second.mLastUsedFrame != mFrame)
             {
-                mRuntime.destroyLight(it->second.mHandle);
+                releaseLight(it->second);
                 it = mLights.erase(it);
             }
             else
@@ -4043,10 +4068,12 @@ namespace MWRender
         mLastParticleCount = 0;
         mParticleInstances = 0;
         mHaveExtent = false;
-        if (sceneRoot == nullptr || mDefaultMaterial == 0)
-            return 0;
-
         ++mFrame;
+        if (sceneRoot == nullptr || mDefaultMaterial == 0)
+        {
+            releaseStaleLights();
+            return 0;
+        }
 
         // Before any light is submitted, so a slider moved this frame takes effect this frame.
         pollLightTuning();

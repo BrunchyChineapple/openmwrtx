@@ -210,6 +210,7 @@ extern "C" {
   typedef struct remixapi_MaterialHandle_T* remixapi_MaterialHandle;
   typedef struct remixapi_MeshHandle_T* remixapi_MeshHandle;
   typedef struct remixapi_LightHandle_T* remixapi_LightHandle;
+  typedef struct remixapi_SceneLightHandle_T* remixapi_SceneLightHandle;
   typedef struct remixapi_TextureHandle_T* remixapi_TextureHandle;
 
   typedef const wchar_t* remixapi_Path;
@@ -770,6 +771,12 @@ extern "C" {
   typedef remixapi_ErrorCode(REMIXAPI_PTR* PFN_remixapi_DestroyLight)(
     remixapi_LightHandle      handle);
 
+
+  typedef remixapi_ErrorCode(REMIXAPI_PTR* PFN_remixapi_SceneLightAdd)(
+    const remixapi_LightInfo* info, remixapi_SceneLightHandle* out_handle);
+  typedef remixapi_ErrorCode(REMIXAPI_PTR* PFN_remixapi_SceneLightUpdate)(
+    remixapi_SceneLightHandle handle, const remixapi_LightInfo* info);
+  typedef remixapi_ErrorCode(REMIXAPI_PTR* PFN_remixapi_SceneLightRemove)(remixapi_SceneLightHandle handle);
 
   typedef remixapi_ErrorCode(REMIXAPI_PTR* PFN_remixapi_DrawLightInstance)(
     remixapi_LightHandle      lightHandle);

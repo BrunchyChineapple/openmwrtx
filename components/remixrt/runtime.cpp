@@ -326,6 +326,9 @@ namespace RemixRT
     {
         remixapi_Interface mApi = {};
         remixapi_HMODULE mModule = nullptr;
+        PFN_remixapi_SceneLightAdd mSceneLightAdd = nullptr;
+        PFN_remixapi_SceneLightUpdate mSceneLightUpdate = nullptr;
+        PFN_remixapi_SceneLightRemove mSceneLightRemove = nullptr;
         std::string mLoadedFrom;
         bool mStarted = false;
 
@@ -456,6 +459,15 @@ namespace RemixRT
             mImpl->mModule = nullptr;
             return false;
         }
+
+        mImpl->mSceneLightAdd = reinterpret_cast<PFN_remixapi_SceneLightAdd>(
+            GetProcAddress(mImpl->mModule, "remixapi_SceneLightAdd"));
+        mImpl->mSceneLightUpdate = reinterpret_cast<PFN_remixapi_SceneLightUpdate>(
+            GetProcAddress(mImpl->mModule, "remixapi_SceneLightUpdate"));
+        mImpl->mSceneLightRemove = reinterpret_cast<PFN_remixapi_SceneLightRemove>(
+            GetProcAddress(mImpl->mModule, "remixapi_SceneLightRemove"));
+        if (mImpl->mSceneLightAdd && mImpl->mSceneLightUpdate && mImpl->mSceneLightRemove)
+            Log(Debug::Info) << "Remix: retained scene lights available";
 
         // OpenMW's window is needed in three places from here on: it sizes the render resolution, it is
         // what the present surface is parented to, and it is what the developer menu measures and
@@ -1321,6 +1333,28 @@ namespace RemixRT
         mImpl->mApi.DestroyMaterial(reinterpret_cast<remixapi_MaterialHandle>(material));
     }
 
+    namespace
+    {
+        struct SphereLightDescription
+        {
+            remixapi_LightInfoSphereEXT mSphere{};
+            remixapi_LightInfo mLight{};
+
+            SphereLightDescription(unsigned long long hash, const float* position, const float* radiance, float radius)
+            {
+                mSphere.sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO_SPHERE_EXT;
+                mSphere.position = { position[0], position[1], position[2] };
+                mSphere.radius = radius;
+                mSphere.volumetricRadianceScale = 1.0f;
+                mLight.sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO;
+                mLight.pNext = &mSphere;
+                mLight.hash = hash;
+                mLight.radiance = { radiance[0], radiance[1], radiance[2] };
+                mLight.isDynamic = 1;
+            }
+        };
+    }
+
     unsigned long long Runtime::createSphereLight(
         unsigned long long hash, const float* position, const float* radiance, float radius)
     {
@@ -1328,29 +1362,46 @@ namespace RemixRT
             || radiance == nullptr)
             return 0;
 
-        remixapi_LightInfoSphereEXT sphere = {};
-        sphere.sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO_SPHERE_EXT;
-        sphere.position = { position[0], position[1], position[2] };
-        sphere.radius = radius;
-        sphere.shaping_hasvalue = 0;
-        // Volumetric contribution left at parity with the surface contribution. Zero here would leave
-        // the light out of the fog entirely, which reads as the light not existing when looking through
-        // any volumetric medium.
-        sphere.volumetricRadianceScale = 1.0f;
-
-        remixapi_LightInfo light = {};
-        light.sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO;
-        light.pNext = &sphere;
-        light.hash = hash;
-        light.radiance = { radiance[0], radiance[1], radiance[2] };
-        // Dynamic: OpenMW's lights move with the objects carrying them and flicker, so the runtime must
-        // not assume the previous frame's position is still valid for reprojection.
-        light.isDynamic = 1;
-
+        const SphereLightDescription description(hash, position, radiance, radius);
         remixapi_LightHandle handle = nullptr;
-        if (mImpl->mApi.CreateLight(&light, &handle) != REMIXAPI_ERROR_CODE_SUCCESS)
+        if (mImpl->mApi.CreateLight(&description.mLight, &handle) != REMIXAPI_ERROR_CODE_SUCCESS)
             return 0;
         return reinterpret_cast<unsigned long long>(handle);
+    }
+
+    bool Runtime::supportsSceneLights() const
+    {
+        return mImpl->mStarted && mImpl->mSceneLightAdd && mImpl->mSceneLightUpdate && mImpl->mSceneLightRemove;
+    }
+
+    unsigned long long Runtime::addSceneSphereLight(
+        unsigned long long hash, const float* position, const float* radiance, float radius)
+    {
+        if (!supportsSceneLights() || position == nullptr || radiance == nullptr)
+            return 0;
+
+        const SphereLightDescription description(hash, position, radiance, radius);
+        remixapi_SceneLightHandle handle = nullptr;
+        if (mImpl->mSceneLightAdd(&description.mLight, &handle) != REMIXAPI_ERROR_CODE_SUCCESS)
+            return 0;
+        return reinterpret_cast<unsigned long long>(handle);
+    }
+
+    bool Runtime::updateSceneSphereLight(
+        unsigned long long handle, const float* position, const float* radiance, float radius)
+    {
+        if (!supportsSceneLights() || handle == 0 || position == nullptr || radiance == nullptr)
+            return false;
+
+        const SphereLightDescription description(0, position, radiance, radius);
+        return mImpl->mSceneLightUpdate(reinterpret_cast<remixapi_SceneLightHandle>(handle), &description.mLight)
+            == REMIXAPI_ERROR_CODE_SUCCESS;
+    }
+
+    void Runtime::removeSceneLight(unsigned long long handle)
+    {
+        if (supportsSceneLights() && handle != 0)
+            mImpl->mSceneLightRemove(reinterpret_cast<remixapi_SceneLightHandle>(handle));
     }
 
     void Runtime::destroyLight(unsigned long long light)
@@ -2043,6 +2094,9 @@ namespace RemixRT
             FreeLibrary(mImpl->mModule);
             mImpl->mModule = nullptr;
         }
+        mImpl->mSceneLightAdd = nullptr;
+        mImpl->mSceneLightUpdate = nullptr;
+        mImpl->mSceneLightRemove = nullptr;
         mImpl->mApi = {};
         mImpl->mStarted = false;
     }

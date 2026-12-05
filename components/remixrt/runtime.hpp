@@ -553,6 +553,14 @@ namespace RemixRT
         unsigned long long createSphereLight(unsigned long long hash, const float* position,
             const float* radiance, float radius);
 
+        /// Retained sphere lights live until removed and keep their Toolkit key across updates.
+        bool supportsSceneLights() const;
+        unsigned long long addSceneSphereLight(unsigned long long hash, const float* position,
+            const float* radiance, float radius);
+        bool updateSceneSphereLight(unsigned long long handle, const float* position,
+            const float* radiance, float radius);
+        void removeSceneLight(unsigned long long handle);
+
         /// Releases a light.
         void destroyLight(unsigned long long light);
 

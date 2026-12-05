@@ -634,28 +634,17 @@ namespace MWRender
         {
             unsigned long long mHandle = 0;
             std::uint64_t mLastUsedFrame = 0;
-            /// Position and radiance the handle was created with. Remix has no light-update entry point,
-            /// so a light that moves or changes colour has to be destroyed and recreated -- and OpenMW's
-            /// lights do both constantly, since they are carried by actors and many of them flicker.
-            /// Recreating unconditionally every frame would churn hundreds of handles a frame, so the
-            /// values are kept here and compared.
+            // The last definition successfully sent to the renderer.
             float mPosition[3] = { 0.0f, 0.0f, 0.0f };
             float mRadiance[3] = { 0.0f, 0.0f, 0.0f };
             float mRadius = 0.0f;
-            /// The identity the handle was created under.
-            ///
-            /// Kept because the hash is derived from position and radius, so it survives a colour change
-            /// but not a move. Recreating with an unchanged hash is the runtime's update path and must not
-            /// be preceded by a destroy; a changed hash is a different light and the old handle has to be
-            /// destroyed or it is never swept, since the cache entry it was reachable through is gone.
-            /// Recomputing it instead of storing it would not do: the stored value is quantised by the
-            /// move epsilon, and recomputing from a position that drifted below that threshold would
-            /// silently change identity every frame.
             unsigned long long mHash = 0;
+            bool mRetained = false;
         };
 
         /// Releases lights not submitted this frame.
         void releaseStaleLights();
+        void releaseLight(const CachedLight& light);
 
         /// Picks up live edits to the light emitter radius and intensity factor from Remix's developer
         /// menu, so lighting can be tuned while looking at it instead of over a restart.
